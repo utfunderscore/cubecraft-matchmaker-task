@@ -89,7 +89,7 @@ public class QueueResource {
     @GET
     @Path("/queue")
     @Produces(MediaType.APPLICATION_JSON)
-    public List<String> getQueue(@QueryParam("mode") String mode) {
+    public Response getQueue(@QueryParam("mode") String mode) {
         if (mode == null) {
             List<String> players = new ArrayList<>();
             for (Queue queue : queueService.getQueues()) {
@@ -97,7 +97,7 @@ public class QueueResource {
                     players.add(entry.playerId().toString());
                 }
             }
-            return players;
+            return Response.ok(players).build();
         } else {
             Gamemode gamemode;
             try {
@@ -108,7 +108,7 @@ public class QueueResource {
                         "endpoint", "/queue",
                         "reason", "invalid_mode"
                 ).increment();
-                throw new BadRequestException();
+                return Response.status(400).build();
             }
             Queue queue = queueService.getQueue(gamemode);
             List<String> players = new ArrayList<>();
@@ -116,7 +116,7 @@ public class QueueResource {
                 String string = queueEntry.playerId().toString();
                 players.add(string);
             }
-            return players;
+            return Response.ok(players).build();
 
         }
     }
