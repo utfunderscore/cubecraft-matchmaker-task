@@ -1,5 +1,6 @@
 package org.readutf.ccmatchmaker.api;
 
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.inject.Inject;
 import jakarta.validation.Valid;
 import jakarta.ws.rs.*;
@@ -23,6 +24,9 @@ public class QueueResource {
     @Inject
     QueueService queueService;
 
+    @Inject
+    MeterRegistry meterRegistry;
+
     /**
      * Adds a player to the matchmaking queue.
      *
@@ -36,7 +40,12 @@ public class QueueResource {
         try {
             playerId = UUID.fromString(request.playerId());
         } catch (Exception e) {
-            return Response.status(400).entity("Test123").build();
+            meterRegistry.counter(
+                    "request.validation.failed",
+                    "endpoint", "/queue",
+                    "reason", "invalid_uuid"
+            ).increment();
+            return Response.status(400).build();
         }
         if (!queueService.addToQueue(request.mode(), playerId, request.rating())) {
             return Response.status(409).build();
@@ -58,6 +67,11 @@ public class QueueResource {
         try {
             playerId = UUID.fromString(playerIdParam);
         } catch (Exception e) {
+            meterRegistry.counter(
+                    "request.validation.failed",
+                    "endpoint", "/queue/{playerId}",
+                    "reason", "invalid_uuid"
+            ).increment();
             return Response.status(400).build();
         }
 
@@ -89,6 +103,11 @@ public class QueueResource {
             try {
                 gamemode = Gamemode.valueOf(mode.trim().toUpperCase());
             } catch (Exception e) {
+                meterRegistry.counter(
+                        "request.validation.failed",
+                        "endpoint", "/queue",
+                        "reason", "invalid_mode"
+                ).increment();
                 throw new BadRequestException();
             }
             Queue queue = queueService.getQueue(gamemode);
