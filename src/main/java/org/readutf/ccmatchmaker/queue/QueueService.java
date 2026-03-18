@@ -66,7 +66,9 @@ public class QueueService {
     }
 
     public void reset() {
-        this.queues.clear();
+        for (Queue queue : queues.values()) {
+            queue.clear();
+        }
     }
 
 }
