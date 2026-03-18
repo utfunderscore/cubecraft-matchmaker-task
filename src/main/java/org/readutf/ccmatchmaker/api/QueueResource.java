@@ -7,6 +7,7 @@ import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.readutf.ccmatchmaker.api.requests.JoinQueueRequest;
+import org.readutf.ccmatchmaker.match.Match;
 import org.readutf.ccmatchmaker.queue.Gamemode;
 import org.readutf.ccmatchmaker.queue.Queue;
 import org.readutf.ccmatchmaker.queue.QueueEntry;
@@ -132,6 +133,14 @@ public class QueueResource {
     @POST
     @Path("/matchmake")
     public Response matchmake(@QueryParam("mode") String mode) {
-        throw new UnsupportedOperationException("Not implemented");
+        Gamemode gamemode;
+        try {
+            gamemode = Gamemode.valueOf(mode);
+        } catch (IllegalArgumentException e) {
+            return Response.status(400).entity("Invalid mode").build();
+        }
+
+        Match match = queueService.matchmake(gamemode);
+        return Response.accepted(match).build();
     }
 }

@@ -2,8 +2,12 @@ package org.readutf.ccmatchmaker.queue;
 
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import jakarta.validation.constraints.NotNull;
+import org.jspecify.annotations.Nullable;
+import org.readutf.ccmatchmaker.match.Match;
+import org.readutf.ccmatchmaker.match.NoopMatchProducer;
 
 import java.util.Collection;
 import java.util.EnumMap;
@@ -13,6 +17,9 @@ import java.util.UUID;
 
 @Singleton
 public class QueueService {
+
+    @Inject
+    NoopMatchProducer matchProducer;
 
     private final Map<Gamemode, Queue> queues;
     private final MeterRegistry meterRegistry;
@@ -37,6 +44,12 @@ public class QueueService {
             meterRegistry.counter("queue.joined", "mode", gamemode.name()).increment();
         }
         return added;
+    }
+
+    public @Nullable Match matchmake(Gamemode gamemode) {
+        Queue queue = getQueue(gamemode);
+        List<UUID> players = queue.matchmake();
+        return matchProducer.findMatch(gamemode, players);
     }
 
     public void removePlayer(UUID playerId) {
