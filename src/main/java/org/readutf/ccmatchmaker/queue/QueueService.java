@@ -8,6 +8,8 @@ import jakarta.validation.constraints.NotNull;
 import org.jspecify.annotations.Nullable;
 import org.readutf.ccmatchmaker.match.Match;
 import org.readutf.ccmatchmaker.match.NoopMatchProducer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Collection;
 import java.util.EnumMap;
@@ -18,6 +20,7 @@ import java.util.UUID;
 @Singleton
 public class QueueService {
 
+    private static final Logger log = LoggerFactory.getLogger(QueueService.class);
     @Inject
     NoopMatchProducer matchProducer;
 
@@ -49,6 +52,16 @@ public class QueueService {
     public @Nullable Match matchmake(Gamemode gamemode) {
         Queue queue = getQueue(gamemode);
         List<UUID> players = queue.matchmake();
+
+        if(players.size() != gamemode.getTargetPlayers()) {
+            log.debug("Failed to matchmake (not enough players)");
+            return null;
+        }
+
+        for (UUID player : players) {
+            removePlayer(player);
+        }
+
         return matchProducer.findMatch(gamemode, players);
     }
 

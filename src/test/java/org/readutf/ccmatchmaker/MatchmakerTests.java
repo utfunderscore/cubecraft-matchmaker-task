@@ -23,7 +23,7 @@ public class MatchmakerTests {
     @Test
     void returnsNull_whenQueueIsEmpty() {
         Queue q = new Queue(Gamemode.SQUAD);
-        assertNull(q.matchmake());
+        assertEquals(q.matchmake(), List.of());
     }
 
     /**
@@ -33,7 +33,7 @@ public class MatchmakerTests {
     void returnsNull_whenOnlyOnePlayerInDuoQueue() {
         Queue q = new Queue(Gamemode.DUEL);
         add(q, 1000);
-        assertNull(q.matchmake());
+        assertEquals(q.matchmake(), List.of());
     }
 
     /**
@@ -45,7 +45,7 @@ public class MatchmakerTests {
         // Initial tolerance = 50; gap of 200 means no match
         add(q, 1000);
         add(q, 1200);
-        assertNull(q.matchmake());
+        assertEquals(q.matchmake(), List.of());
     }
 
     /**
@@ -165,7 +165,7 @@ public class MatchmakerTests {
         Queue q = new Queue(Gamemode.DUEL);
         add(q, 1000);
         add(q, 1051);
-        assertNull(q.matchmake());
+        assertEquals(q.matchmake(), List.of());
     }
 
     /**
