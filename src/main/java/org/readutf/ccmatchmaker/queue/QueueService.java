@@ -25,14 +25,17 @@ public class QueueService {
     NoopMatchProducer matchProducer;
 
     private final Map<Gamemode, Queue> queues;
+    private final Map<Gamemode, Object> matchmakeLocks;
     private final MeterRegistry meterRegistry;
 
     public QueueService(MeterRegistry meterRegistry) {
         this.meterRegistry = meterRegistry;
         this.queues = new EnumMap<>(Gamemode.class);
+        this.matchmakeLocks = new EnumMap<>(Gamemode.class);
         for (Gamemode mode : Gamemode.values()) {
             Queue queue = new Queue(mode);
             queues.put(mode, queue);
+            matchmakeLocks.put(mode, new Object());
             Gauge.builder("queue.size", queue, q -> q.getEntries().size())
                     .description("Current queue depth")
                     .tag("mode", mode.name())
@@ -51,18 +54,17 @@ public class QueueService {
 
     public @Nullable Match matchmake(Gamemode gamemode) {
         Queue queue = getQueue(gamemode);
-        List<UUID> players = queue.matchmake();
 
-        if(players.size() != gamemode.getTargetPlayers()) {
-            log.debug("Failed to matchmake (not enough players)");
-            return null;
+        synchronized (matchmakeLocks.get(gamemode)) {
+            List<UUID> players = queue.matchmake();
+            if (players.size() != gamemode.getTargetPlayers()) {
+                return null;
+            }
+            for (UUID player : players) {
+                removePlayer(player);
+            }
+            return matchProducer.findMatch(gamemode, players);
         }
-
-        for (UUID player : players) {
-            removePlayer(player);
-        }
-
-        return matchProducer.findMatch(gamemode, players);
     }
 
     public void removePlayer(UUID playerId) {

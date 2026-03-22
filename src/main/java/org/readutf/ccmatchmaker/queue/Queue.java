@@ -28,13 +28,18 @@ public class Queue {
     }
 
     public boolean addPlayer(UUID playerId, int rating) {
-        if (queueEntries.containsKey(playerId)) {
-            return false;
+        writeLock.lock();
+        try {
+            if (queueEntries.containsKey(playerId)) {
+                return false;
+            }
+            QueueEntry queueEntry = new QueueEntry(playerId, rating, System.currentTimeMillis());
+            this.queueEntries.put(playerId, queueEntry);
+            this.byRating.put(queueEntry.rating(), queueEntry);
+            return true;
+        } finally {
+            writeLock.unlock();
         }
-        QueueEntry queueEntry = new QueueEntry(playerId, rating, System.currentTimeMillis());
-        this.queueEntries.put(playerId, queueEntry);
-        this.byRating.put(queueEntry.rating(), queueEntry);
-        return true;
     }
 
     public QueueEntry removePlayer(UUID playerId) {
