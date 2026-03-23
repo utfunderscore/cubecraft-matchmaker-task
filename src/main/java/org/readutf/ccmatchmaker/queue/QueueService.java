@@ -17,6 +17,9 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 @Singleton
 public class QueueService {
@@ -31,24 +34,35 @@ public class QueueService {
     private final Map<String, AtomicInteger> queueSizeTrackers;
     private final Map<String, DistributionSummary> waitTimeMetrics;
     private final Map<String, Timer> matchmakingTimers;
+    private final ReadWriteLock lock;
+    private final Lock readLock;
+    private final Lock writeLock;
 
     public QueueService(MeterRegistry meterRegistry) {
         this.meterRegistry = meterRegistry;
-        this.queues = new HashMap<>();
-        this.teamToQueue = new HashMap<>();
+        this.queues = new ConcurrentHashMap<>();
+        this.teamToQueue = new ConcurrentHashMap<>();
         this.queueSizeTrackers = new ConcurrentHashMap<>();
         this.waitTimeMetrics = new ConcurrentHashMap<>();
         this.matchmakingTimers = new ConcurrentHashMap<>();
+        this.lock = new ReentrantReadWriteLock();
+        this.readLock = lock.readLock();
+        this.writeLock = lock.writeLock();
     }
 
     public @NonNull Queue createQueue(String name, int numberOfTeams, int teamSize) throws QueueException {
-        if (queues.containsKey(name)) {
-            throw new QueueException(QueueError.QUEUE_ALREADY_EXISTS, name);
+        writeLock.lock();
+        try {
+            if (queues.containsKey(name)) {
+                throw new QueueException(QueueError.QUEUE_ALREADY_EXISTS, name);
+            }
+            Queue queue = new Queue(name, teamSize, numberOfTeams);
+            queues.put(name, queue);
+            registerQueueMetrics(name);
+            return queue;
+        } finally {
+            writeLock.unlock();
         }
-        Queue queue = new Queue(name, teamSize, numberOfTeams);
-        queues.put(name, queue);
-        registerQueueMetrics(name);
-        return queue;
     }
 
     private void registerQueueMetrics(String queueName) {
@@ -84,111 +98,149 @@ public class QueueService {
     }
 
     public void addToQueue(String name, UUID entryId, Map<UUID, Integer> players) throws QueueException {
-        if (teamToQueue.containsKey(entryId)) {
-            throw new QueueException(QueueError.PLAYER_ALREADY_IN_QUEUE, entryId.toString());
-        }
+        writeLock.lock();
+        try {
+            if (teamToQueue.containsKey(entryId)) {
+                throw new QueueException(QueueError.PLAYER_ALREADY_IN_QUEUE, entryId.toString());
+            }
 
-        Queue queue = getQueue(name);
-        if (queue == null) {
-            throw new QueueException(QueueError.QUEUE_NOT_FOUND, name);
-        }
-        queue.addTeam(entryId, players);
-        teamToQueue.put(entryId, name);
-        
-        // Increment queue size metric
-        AtomicInteger sizeTracker = queueSizeTrackers.get(name);
-        if (sizeTracker != null) {
-            sizeTracker.incrementAndGet();
+            Queue queue = getQueueInternal(name);
+            if (queue == null) {
+                throw new QueueException(QueueError.QUEUE_NOT_FOUND, name);
+            }
+            queue.addTeam(entryId, players);
+            teamToQueue.put(entryId, name);
+            
+            // Increment queue size metric
+            AtomicInteger sizeTracker = queueSizeTrackers.get(name);
+            if (sizeTracker != null) {
+                sizeTracker.incrementAndGet();
+            }
+        } finally {
+            writeLock.unlock();
         }
     }
 
     public @Nullable Match matchmake(String name) throws QueueException {
-        Queue queue = getQueue(name);
-        if (queue == null) {
-            throw new QueueException(QueueError.QUEUE_NOT_FOUND, name);
-        }
-        
-        // Time the matchmaking execution
-        Timer timer = matchmakingTimers.get(name);
-        List<QueueEntry> teams;
-        if (timer != null) {
-            Timer.Sample sample = Timer.start();
-            try {
+        writeLock.lock();
+        try {
+            Queue queue = getQueueInternal(name);
+            if (queue == null) {
+                throw new QueueException(QueueError.QUEUE_NOT_FOUND, name);
+            }
+            
+            // Time the matchmaking execution
+            Timer timer = matchmakingTimers.get(name);
+            List<QueueEntry> teams;
+            if (timer != null) {
+                Timer.Sample sample = Timer.start();
+                try {
+                    teams = queue.matchmake();
+                } finally {
+                    sample.stop(timer);
+                }
+            } else {
                 teams = queue.matchmake();
-            } finally {
-                sample.stop(timer);
             }
-        } else {
-            teams = queue.matchmake();
-        }
-        
-        // Record wait time for all matched teams
-        DistributionSummary waitTimeMetric = waitTimeMetrics.get(name);
-        if (waitTimeMetric != null) {
+            
+            // Record wait time for all matched teams
+            DistributionSummary waitTimeMetric = waitTimeMetrics.get(name);
+            if (waitTimeMetric != null) {
+                for (QueueEntry team : teams) {
+                    long waitTimeSeconds = (System.currentTimeMillis() - team.joinedAt()) / 1000;
+                    waitTimeMetric.record(waitTimeSeconds);
+                }
+            }
+            
+            // Decrement queue size for matched teams
+            AtomicInteger sizeTracker = queueSizeTrackers.get(name);
+            if (sizeTracker != null) {
+                sizeTracker.addAndGet(-teams.size());
+            }
+            
+            // Remove matched teams from tracking
             for (QueueEntry team : teams) {
-                long waitTimeSeconds = (System.currentTimeMillis() - team.joinedAt()) / 1000;
-                waitTimeMetric.record(waitTimeSeconds);
+                teamToQueue.remove(team.partyId());
             }
+            
+            return matchProducer.findMatch(name, teams);
+        } finally {
+            writeLock.unlock();
         }
-        
-        // Decrement queue size for matched teams
-        AtomicInteger sizeTracker = queueSizeTrackers.get(name);
-        if (sizeTracker != null) {
-            sizeTracker.addAndGet(-teams.size());
-        }
-        
-        // Remove matched teams from tracking
-        for (QueueEntry team : teams) {
-            teamToQueue.remove(team.partyId());
-        }
-        
-        return matchProducer.findMatch(name, teams);
     }
 
     public @Nullable QueueEntry removeEntry(UUID entryId) throws QueueException {
-        String queueName = teamToQueue.remove(entryId);
-        if(queueName == null) {
-            throw new QueueException(QueueError.NOT_IN_QUEUE, entryId.toString());
-        }
-
-        Queue queue = getQueue(queueName);
-        if (queue == null) {
-            throw new QueueException(QueueError.QUEUE_NOT_FOUND, queueName);
-        }
-        QueueEntry entry = queue.removeTeam(entryId);
-        
-        // Record wait time for leaving team
-        if (entry != null) {
-            DistributionSummary waitTimeMetric = waitTimeMetrics.get(queueName);
-            if (waitTimeMetric != null) {
-                long waitTimeSeconds = (System.currentTimeMillis() - entry.joinedAt()) / 1000;
-                waitTimeMetric.record(waitTimeSeconds);
+        writeLock.lock();
+        try {
+            String queueName = teamToQueue.remove(entryId);
+            if(queueName == null) {
+                throw new QueueException(QueueError.NOT_IN_QUEUE, entryId.toString());
             }
+
+            Queue queue = getQueueInternal(queueName);
+            if (queue == null) {
+                throw new QueueException(QueueError.QUEUE_NOT_FOUND, queueName);
+            }
+            QueueEntry entry = queue.removeTeam(entryId);
+            
+            // Record wait time for leaving team
+            if (entry != null) {
+                DistributionSummary waitTimeMetric = waitTimeMetrics.get(queueName);
+                if (waitTimeMetric != null) {
+                    long waitTimeSeconds = (System.currentTimeMillis() - entry.joinedAt()) / 1000;
+                    waitTimeMetric.record(waitTimeSeconds);
+                }
+            }
+            
+            // Decrement queue size metric
+            AtomicInteger sizeTracker = queueSizeTrackers.get(queueName);
+            if (sizeTracker != null) {
+                sizeTracker.decrementAndGet();
+            }
+            
+            return entry;
+        } finally {
+            writeLock.unlock();
         }
-        
-        // Decrement queue size metric
-        AtomicInteger sizeTracker = queueSizeTrackers.get(queueName);
-        if (sizeTracker != null) {
-            sizeTracker.decrementAndGet();
-        }
-        
-        return entry;
     }
 
     public @Nullable Queue getQueue(String queue) {
+        readLock.lock();
+        try {
+            return this.queues.get(queue);
+        } finally {
+            readLock.unlock();
+        }
+    }
+    
+    /**
+     * Internal method for accessing queue without acquiring lock.
+     * Should only be called when caller already holds read or write lock.
+     */
+    private @Nullable Queue getQueueInternal(String queue) {
         return this.queues.get(queue);
     }
 
     public Collection<Queue> getQueues() {
-        return List.copyOf(queues.values());
+        readLock.lock();
+        try {
+            return List.copyOf(queues.values());
+        } finally {
+            readLock.unlock();
+        }
     }
 
     public void reset() {
-        for (Queue queue : queues.values()) {
-            queue.clear();
+        writeLock.lock();
+        try {
+            for (Queue queue : queues.values()) {
+                queue.clear();
+            }
+            queues.clear();
+            teamToQueue.clear();
+        } finally {
+            writeLock.unlock();
         }
-        queues.clear();
-        teamToQueue.clear();
     }
 
 }
