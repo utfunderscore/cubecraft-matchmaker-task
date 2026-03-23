@@ -1,10 +1,10 @@
 package org.readutf.ccmatchmaker.api.requests;
 
-import jakarta.validation.constraints.Max;
-import jakarta.validation.constraints.Min;
-import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.*;
 import org.readutf.ccmatchmaker.queue.Gamemode;
+
+import java.util.Map;
+import java.util.UUID;
 
 /**
  * Request body for POST /queue.
@@ -13,16 +13,10 @@ import org.readutf.ccmatchmaker.queue.Gamemode;
  * into records. The @JsonCreator approach is used here to keep it immutable.
  */
 public record JoinQueueRequest(
-
-        @NotBlank(message = "playerId must not be blank")
-        String playerId,
-
-        @NotNull(message = "mode is required (duel|squad)")
-        Gamemode mode,
-
-        @Min(value = 0, message = "rating must be >= 0")
-        @Max(value = 10000, message = "rating must be <= 10000")
-        int rating
+        @NotBlank(message = "queue name must not be blank")
+        String name,
+        @NotEmpty
+        Map<UUID, Integer> players
 ) {
 }
  

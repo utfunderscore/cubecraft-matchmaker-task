@@ -6,15 +6,12 @@ import jakarta.validation.Valid;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import org.readutf.ccmatchmaker.api.requests.CreateQueueRequest;
 import org.readutf.ccmatchmaker.api.requests.JoinQueueRequest;
-import org.readutf.ccmatchmaker.match.Match;
-import org.readutf.ccmatchmaker.queue.Gamemode;
 import org.readutf.ccmatchmaker.queue.Queue;
-import org.readutf.ccmatchmaker.queue.QueueEntry;
+import org.readutf.ccmatchmaker.queue.QueueException;
 import org.readutf.ccmatchmaker.queue.QueueService;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.UUID;
 
 @Path("/")
@@ -28,6 +25,12 @@ public class QueueResource {
     @Inject
     MeterRegistry meterRegistry;
 
+    @PUT
+    public Response createQueue(@Valid CreateQueueRequest createQueueRequest) throws QueueException {
+        Queue queue = queueService.createQueue(createQueueRequest.name(), createQueueRequest.numberOfTeams(), createQueueRequest.targetTeamSize());
+        return Response.ok(queue).build();
+    }
+
     /**
      * Adds a player to the matchmaking queue.
      *
@@ -36,111 +39,65 @@ public class QueueResource {
      */
     @POST
     @Path("/queue")
-    public Response joinQueue(@Valid JoinQueueRequest request) {
-        UUID playerId;
-        try {
-            playerId = UUID.fromString(request.playerId());
-        } catch (Exception e) {
-            meterRegistry.counter(
-                    "request.validation.failed",
-                    "endpoint", "/queue",
-                    "reason", "invalid_uuid"
-            ).increment();
-            return Response.status(400).build();
-        }
-        if (!queueService.addToQueue(request.mode(), playerId, request.rating())) {
-            return Response.status(409).build();
-        }
-        return Response.ok().build();
+    public Response joinQueue(@Valid JoinQueueRequest request) throws QueueException {
+        UUID teamId = UUID.randomUUID();
+        queueService.addToQueue(request.name(), teamId, request.players());
+        return Response.ok(teamId).build();
     }
 
     /**
      * Removes a player from the matchmaking queue.
      * Idempotent — always returns 204 even if the player was not queued.
      *
-     * @param playerIdParam the ID of the player to remove
      * @return 204 No Content
      */
     @DELETE
-    @Path("/queue/{playerId}")
-    public Response leaveQueue(@PathParam("playerId") String playerIdParam) {
-        UUID playerId;
+    @Path("/queue/{teamId}")
+    public Response leaveQueue(@PathParam("teamId") String teamIdString) {
         try {
-            playerId = UUID.fromString(playerIdParam);
-        } catch (Exception e) {
-            meterRegistry.counter(
-                    "request.validation.failed",
-                    "endpoint", "/queue/{playerId}",
-                    "reason", "invalid_uuid"
-            ).increment();
-            return Response.status(400).build();
+            UUID teamId = UUID.fromString(teamIdString);
+            queueService.removeEntry(teamId);
+            return Response.ok().build();
+        } catch (QueueException e) {
+            // Idempotent - return 200 even if not in queue
+            return Response.ok().build();
+        } catch (IllegalArgumentException e) {
+            return Response.status(400).entity("Invalid UUI").build();
         }
-
-        queueService.removePlayer(playerId);
-
-        return Response.noContent().build();
     }
 
     /**
      * Returns all players currently in the queue.
      *
-     * @param mode optional filter — {@code duel} or {@code squad}; omit for all
+     * @param queueName optional filter — {@code duel} or {@code squad}; omit for all
      * @return 200 OK with a list of queued players (may be empty)
      */
     @GET
     @Path("/queue")
     @Produces(MediaType.APPLICATION_JSON)
-    public Response getQueue(@QueryParam("mode") String mode) {
-        if (mode == null) {
-            List<String> players = new ArrayList<>();
-            for (Queue queue : queueService.getQueues()) {
-                for (QueueEntry entry : queue.getEntries()) {
-                    players.add(entry.playerId().toString());
-                }
-            }
-            return Response.ok(players).build();
+    public Response getQueue(@QueryParam("queue") String queueName) {
+        if (queueName == null) {
+            return Response.ok(queueService.getQueues()).build();
         } else {
-            Gamemode gamemode;
-            try {
-                gamemode = Gamemode.valueOf(mode.trim().toUpperCase());
-            } catch (Exception e) {
-                meterRegistry.counter(
-                        "request.validation.failed",
-                        "endpoint", "/queue",
-                        "reason", "invalid_mode"
-                ).increment();
-                return Response.status(400).build();
+            Queue queue = queueService.getQueue(queueName);
+            if (queue == null) {
+                return Response.status(Response.Status.NOT_FOUND).build();
             }
-            Queue queue = queueService.getQueue(gamemode);
-            List<String> players = new ArrayList<>();
-            for (QueueEntry queueEntry : queue.getEntries()) {
-                String string = queueEntry.playerId().toString();
-                players.add(string);
-            }
-            return Response.ok(players).build();
-
+            return Response.ok(queue).build();
         }
     }
 
     /**
      * Attempts to form exactly one match for the given mode.
      * Uses a rating-balanced selection strategy.
-     *
-     * @param mode required — {@code duel} (2 players) or {@code squad} (4 players)
-     * @return 200 OK with the formed {@link com.matchmaking.model.Match},
-     * or 204 No Content if there are not enough queued players
      */
     @POST
-    @Path("/matchmake")
-    public Response matchmake(@QueryParam("mode") String mode) {
-        Gamemode gamemode;
-        try {
-            gamemode = Gamemode.valueOf(mode);
-        } catch (IllegalArgumentException e) {
-            return Response.status(400).entity("Invalid mode").build();
+    @Path("/matchmake/{queue}")
+    public Response matchmake(@PathParam("queue") String queueName) {
+        Queue queue = queueService.getQueue(queueName);
+        if (queue == null) {
+            return Response.status(Response.Status.NOT_FOUND).build();
         }
-
-        Match match = queueService.matchmake(gamemode);
-        return Response.accepted(match).build();
+        return Response.ok(queue).build();
     }
 }
