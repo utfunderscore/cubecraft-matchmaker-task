@@ -8,7 +8,7 @@ public record QueueEntry(UUID partyId, List<UUID> members, int rating, long join
 
     public static @NonNull QueueEntry fromIndividualRatings(UUID partyId, @NonNull Map<UUID, Integer> playersAndRatings) {
         int averageRating = (int) playersAndRatings.values().stream().mapToInt(integer -> integer).average().orElse(0);
-        return new QueueEntry(partyId, new ArrayList<>(playersAndRatings.keySet()), averageRating, System.currentTimeMillis());
+        return new QueueEntry(partyId, List.copyOf(playersAndRatings.keySet()), averageRating, System.currentTimeMillis());
     }
 
 }
