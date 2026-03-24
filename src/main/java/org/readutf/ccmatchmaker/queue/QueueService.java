@@ -21,6 +21,14 @@ import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
+/**
+ * Service responsible for managing matchmaking queues.
+ * <p>
+ * Handles queue lifecycle (creation, reset), team enrollment, matchmaking execution,
+ * and Micrometer metrics tracking for queue size, wait times, and matchmaking duration.
+ * All public operations are thread-safe via a {@link ReentrantReadWriteLock}.
+ * </p>
+ */
 @Singleton
 public class QueueService {
 
@@ -50,6 +58,15 @@ public class QueueService {
         this.writeLock = lock.writeLock();
     }
 
+    /**
+     * Creates a new matchmaking queue with the given configuration.
+     *
+     * @param name          the unique name of the queue
+     * @param numberOfTeams the number of teams required to form a match
+     * @param teamSize      the number of players per team
+     * @return the newly created {@link Queue}
+     * @throws QueueException if a queue with the given name already exists
+     */
     public @NonNull Queue createQueue(String name, int numberOfTeams, int teamSize) throws QueueException {
         writeLock.lock();
         try {
@@ -65,6 +82,15 @@ public class QueueService {
         }
     }
 
+    /**
+     * Registers Micrometer metrics for a newly created queue.
+     * <p>
+     * Tracks current queue size (gauge), team wait time distribution, and
+     * matchmaking algorithm execution duration.
+     * </p>
+     *
+     * @param queueName the name of the queue to register metrics for
+     */
     private void registerQueueMetrics(String queueName) {
         // Queue size gauge
         AtomicInteger sizeTracker = new AtomicInteger(0);
@@ -73,7 +99,7 @@ public class QueueService {
                 .tag("queue_name", queueName)
                 .description("Current number of teams in queue")
                 .register(meterRegistry);
-        
+
         // Wait time distribution
         DistributionSummary waitTimeMetric = DistributionSummary.builder("queue.wait_time.seconds")
                 .tag("queue_name", queueName)
@@ -82,7 +108,7 @@ public class QueueService {
                 .serviceLevelObjectives(30, 60, 120, 180, 300)
                 .register(meterRegistry);
         waitTimeMetrics.put(queueName, waitTimeMetric);
-        
+
         // Matchmaking duration timer
         Timer matchmakingTimer = Timer.builder("matchmaking.duration")
                 .tag("queue_name", queueName)
@@ -95,8 +121,19 @@ public class QueueService {
                 )
                 .register(meterRegistry);
         matchmakingTimers.put(queueName, matchmakingTimer);
+
+        // Register match spread metrics
+        matchProducer.registerRatingSpreadMetric(queueName);
     }
 
+    /**
+     * Adds a team to the specified queue.
+     *
+     * @param name    the name of the queue to join
+     * @param entryId the unique ID representing this team's queue entry
+     * @param players a map of player UUIDs to their skill ratings
+     * @throws QueueException if the team is already in a queue, or the queue does not exist
+     */
     public void addToQueue(String name, UUID entryId, Map<UUID, Integer> players) throws QueueException {
         writeLock.lock();
         try {
@@ -110,7 +147,7 @@ public class QueueService {
             }
             queue.addTeam(entryId, players);
             teamToQueue.put(entryId, name);
-            
+
             // Increment queue size metric
             AtomicInteger sizeTracker = queueSizeTrackers.get(name);
             if (sizeTracker != null) {
@@ -121,6 +158,16 @@ public class QueueService {
         }
     }
 
+    /**
+     * Attempts to form a match from the teams currently in the specified queue.
+     * <p>
+     * Returns {@code null} if there are not enough teams to form a match.
+     * </p>
+     *
+     * @param name the name of the queue to run matchmaking on
+     * @return a {@link Match} if enough teams were available, or {@code null} otherwise
+     * @throws QueueException if the queue does not exist
+     */
     public @Nullable Match matchmake(String name) throws QueueException {
         writeLock.lock();
         try {
@@ -128,7 +175,7 @@ public class QueueService {
             if (queue == null) {
                 throw new QueueException(QueueError.QUEUE_NOT_FOUND, name);
             }
-            
+
             // Time the matchmaking execution
             Timer timer = matchmakingTimers.get(name);
             List<QueueEntry> teams;
@@ -142,7 +189,7 @@ public class QueueService {
             } else {
                 teams = queue.matchmake();
             }
-            
+
             // Record wait time for all matched teams
             DistributionSummary waitTimeMetric = waitTimeMetrics.get(name);
             if (waitTimeMetric != null) {
@@ -151,29 +198,39 @@ public class QueueService {
                     waitTimeMetric.record(waitTimeSeconds);
                 }
             }
-            
+
             // Decrement queue size for matched teams
             AtomicInteger sizeTracker = queueSizeTrackers.get(name);
             if (sizeTracker != null) {
                 sizeTracker.addAndGet(-teams.size());
             }
-            
+
             // Remove matched teams from tracking
             for (QueueEntry team : teams) {
                 teamToQueue.remove(team.partyId());
             }
-            
+
             return matchProducer.findMatch(name, teams);
         } finally {
             writeLock.unlock();
         }
     }
 
+    /**
+     * Removes a team from whichever queue it is currently in.
+     * <p>
+     * Records the team's wait time before removal.
+     * </p>
+     *
+     * @param entryId the unique ID of the team's queue entry
+     * @return the removed {@link QueueEntry}, or {@code null} if the entry was not found in the queue
+     * @throws QueueException if the team is not currently in any queue, or the queue no longer exists
+     */
     public @Nullable QueueEntry removeEntry(UUID entryId) throws QueueException {
         writeLock.lock();
         try {
             String queueName = teamToQueue.remove(entryId);
-            if(queueName == null) {
+            if (queueName == null) {
                 throw new QueueException(QueueError.NOT_IN_QUEUE, entryId.toString());
             }
 
@@ -182,7 +239,7 @@ public class QueueService {
                 throw new QueueException(QueueError.QUEUE_NOT_FOUND, queueName);
             }
             QueueEntry entry = queue.removeTeam(entryId);
-            
+
             // Record wait time for leaving team
             if (entry != null) {
                 DistributionSummary waitTimeMetric = waitTimeMetrics.get(queueName);
@@ -191,19 +248,25 @@ public class QueueService {
                     waitTimeMetric.record(waitTimeSeconds);
                 }
             }
-            
+
             // Decrement queue size metric
             AtomicInteger sizeTracker = queueSizeTrackers.get(queueName);
             if (sizeTracker != null) {
                 sizeTracker.decrementAndGet();
             }
-            
+
             return entry;
         } finally {
             writeLock.unlock();
         }
     }
 
+    /**
+     * Retrieves a queue by name.
+     *
+     * @param queue the name of the queue
+     * @return the {@link Queue}, or {@code null} if no queue with that name exists
+     */
     public @Nullable Queue getQueue(String queue) {
         readLock.lock();
         try {
@@ -212,15 +275,23 @@ public class QueueService {
             readLock.unlock();
         }
     }
-    
+
     /**
-     * Internal method for accessing queue without acquiring lock.
-     * Should only be called when caller already holds read or write lock.
+     * Internal method for accessing a queue without acquiring a lock.
+     * Should only be called when the caller already holds the read or write lock.
+     *
+     * @param queue the name of the queue
+     * @return the {@link Queue}, or {@code null} if not found
      */
     private @Nullable Queue getQueueInternal(String queue) {
         return this.queues.get(queue);
     }
 
+    /**
+     * Returns an unmodifiable snapshot of all currently registered queues.
+     *
+     * @return a read-only collection of all {@link Queue} instances
+     */
     public Collection<Queue> getQueues() {
         readLock.lock();
         try {
@@ -230,6 +301,13 @@ public class QueueService {
         }
     }
 
+    /**
+     * Clears all queues and removes all team-to-queue mappings.
+     * <p>
+     * This is a destructive operation — all queue state is lost. Intended for
+     * testing or administrative resets.
+     * </p>
+     */
     public void reset() {
         writeLock.lock();
         try {
@@ -242,5 +320,4 @@ public class QueueService {
             writeLock.unlock();
         }
     }
-
 }
