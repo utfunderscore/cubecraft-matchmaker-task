@@ -108,7 +108,7 @@ public class Queue {
      * of size {@code numberOfTeams}
      * @throws QueueException if no valid combination of teams could be found
      */
-    public List<QueueEntry> matchmake() throws QueueException {
+    protected List<QueueEntry> matchmake() throws QueueException {
         lock.readLock().lock();
         try {
             ArrayList<QueueEntry> sorted = new ArrayList<>(this.queueEntries.values());
@@ -194,6 +194,4 @@ public class Queue {
         }
     }
 
-    private record BacktrackState(int remaining, List<Integer> currentCombination, int start) {
-    }
 }
