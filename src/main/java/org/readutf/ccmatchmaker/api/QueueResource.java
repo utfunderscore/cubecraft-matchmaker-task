@@ -93,11 +93,11 @@ public class QueueResource {
      */
     @POST
     @Path("/matchmake/{queue}")
-    public Response matchmake(@PathParam("queue") String queueName) {
+    public Response matchmake(@PathParam("queue") String queueName) throws QueueException {
         Queue queue = queueService.getQueue(queueName);
         if (queue == null) {
             return Response.status(Response.Status.NOT_FOUND).build();
         }
-        return Response.ok(queue).build();
+        return Response.ok(queueService.matchmake(queueName)).build();
     }
 }
