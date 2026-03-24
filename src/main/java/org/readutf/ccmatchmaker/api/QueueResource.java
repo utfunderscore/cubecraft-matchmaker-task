@@ -62,7 +62,7 @@ public class QueueResource {
             // Idempotent - return 200 even if not in queue
             return Response.ok().build();
         } catch (IllegalArgumentException e) {
-            return Response.status(400).entity("Invalid UUI").build();
+            return Response.status(400).entity("Invalid UUID").build();
         }
     }
 
