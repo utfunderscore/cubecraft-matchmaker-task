@@ -115,6 +115,38 @@ class QueueResourceTest {
         UUID.fromString(uuidStr);  // Will throw if invalid
     }
 
+    @Test
+    void duplicateJoin() throws QueueException {
+        String queueName = UUID.randomUUID().toString();
+
+        UUID playerId = UUID.randomUUID();
+
+        queueService.createQueue(queueName, 2, 1);
+
+        given()
+                .contentType(ContentType.JSON)
+                .body(Map.of(
+                        "name", queueName,
+                        "players", Map.of(playerId.toString(), 1500)
+                ))
+                .when()
+                .post("/queue")
+                .then()
+                .statusCode(200);
+
+        given()
+                .contentType(ContentType.JSON)
+                .body(Map.of(
+                        "name", queueName,
+                        "players", Map.of(playerId.toString(), 1500)
+                ))
+                .when()
+                .post("/queue")
+                .then()
+                .statusCode(409);
+
+    }
+
     /**
      * Reject join when queue name not provided
      */
@@ -355,11 +387,20 @@ class QueueResourceTest {
     }
 
     /**
-     * Returns queue when it exists
+     * Successfully matchmake
      */
     @Test
     void matchmake() throws QueueException {
         queueService.createQueue("duel", 2, 1);
+        UUID pivotEntryId = UUID.randomUUID();
+        UUID closeEntryId = UUID.randomUUID();
+        UUID farEntryId = UUID.randomUUID();
+        UUID pivotMemberId = UUID.randomUUID();
+        UUID closeMemberId = UUID.randomUUID();
+
+        queueService.addToQueue("duel", pivotEntryId, Map.of(pivotMemberId, 1200));
+        queueService.addToQueue("duel", closeEntryId, Map.of(closeMemberId, 1240));
+        queueService.addToQueue("duel", farEntryId, Map.of(UUID.randomUUID(), 1400));
 
         given()
                 .contentType(ContentType.JSON)
@@ -367,22 +408,27 @@ class QueueResourceTest {
                 .post("/matchmake/duel")
                 .then()
                 .statusCode(200)
-                .body("entries", notNullValue());
+                .body("teams.partyId", containsInAnyOrder(
+                        pivotEntryId.toString(),
+                        closeEntryId.toString()
+                ))
+                .body("teams.partyId", not(hasItem(farEntryId.toString())));
     }
 
-    // POST /matchmake/{queue} - Works with players in the queue
     @Test
-    void matchmakeWithPlayers() throws QueueException {
-        queueService.createQueue("duel", 2, 1);
-        queueService.addToQueue("duel", UUID.randomUUID(), Map.of(UUID.randomUUID(), 1400));
-        queueService.addToQueue("duel", UUID.randomUUID(), Map.of(UUID.randomUUID(), 1600));
+    void matchmakeNoTeamFound() throws QueueException {
+
+        String queueName = UUID.randomUUID().toString();
+
+        queueService.createQueue(queueName, 2, 1);
+        queueService.addToQueue(queueName, UUID.randomUUID(), Map.of(UUID.randomUUID(), 1));
 
         given()
                 .contentType(ContentType.JSON)
                 .when()
-                .post("/matchmake/duel")
+                .post("/matchmake/" + queueName)
                 .then()
-                .statusCode(200)
-                .body("entries", notNullValue());
+                .statusCode(204);
     }
+
 }
