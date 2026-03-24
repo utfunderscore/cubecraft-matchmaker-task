@@ -94,10 +94,15 @@ public class Queue {
                 );
 
                 int extraTeamsNeeded = numberOfTeams - 1;
-                List<QueueEntry> eligible = new ArrayList<>(range.values().stream()
-                        .flatMap(List::stream)
-                        .filter(candidate -> !candidate.partyId().equals(pivot.partyId()))
-                        .toList());
+                List<QueueEntry> list = new ArrayList<>();
+                for (List<QueueEntry> entries : range.values()) {
+                    for (QueueEntry candidate : entries) {
+                        if (!candidate.partyId().equals(pivot.partyId())) {
+                            list.add(candidate);
+                        }
+                    }
+                }
+                List<QueueEntry> eligible = new ArrayList<>(list);
                 eligible.sort(Comparator.comparingLong(c -> Math.abs(c.rating() - pivot.rating())));
 
                 if (eligible.size() < extraTeamsNeeded) {
